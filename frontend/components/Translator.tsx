@@ -3,17 +3,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import LanguageSelect from "./LanguageSelect";
 import EngineSelect from "./EngineSelect";
-import EngineIcon from "./EngineIcon";
+import TranslationResult, { Comparison } from "./TranslationResult";
+import { useTranslation, type TranslationRequest } from "@/lib/useTranslation";
+import { supportsPair } from "@/lib/translation";
 import Settings from "./Settings";
-import { fetchEngines, fetchLanguages, translateStream } from "@/lib/api";
+import { fetchEngines, fetchLanguages } from "@/lib/api";
 import { loadKeys, saveKeys } from "@/lib/keys";
 import { KEY_FIELDS, OPENROUTER_MODEL_KEY, SENT_TO, openRouterLabel } from "@/lib/engines";
 import type { ApiKeys, Engine, Language } from "@/lib/types";
 
-const MAX_CHARS = 5000;
+const DEFAULT_MAX_CHARS = 5000;
 const DEBOUNCE_MS = 500;
-const SLOW_MS = 2500;
-const CACHE_SIZE = 32;
 
 const SAMPLES = [
   { lang: "eng_Latn", tag: "EN", text: "Where is the nearest subway station?" },
@@ -34,15 +34,6 @@ function toBcp47(code: string) {
   return TWO_LETTER[lang] ?? `${lang}-${script}`;
 }
 
-interface TranslationRequest {
-  text: string;
-  source: string;
-  target: string;
-  engine: string;
-  keys: ApiKeys;
-  cacheKey: string;
-}
-
 const iconProps = {
   viewBox: "0 0 24 24",
   fill: "none",
@@ -54,7 +45,7 @@ const iconProps = {
 };
 
 const ghostBtn =
-  "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-900/[0.05] hover:text-slate-900 active:scale-[0.97] dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-100";
+  "inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-600 transition hover:bg-slate-900/[0.05] hover:text-slate-900 motion-safe:active:scale-[0.96] dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-100";
 
 export default function Translator() {
   const [languages, setLanguages] = useState<Language[]>([]);
@@ -63,43 +54,35 @@ export default function Translator() {
   const [source, setSource] = useState("eng_Latn");
   const [target, setTarget] = useState("kor_Hang");
   const [input, setInput] = useState("");
-  const [output, setOutput] = useState("");
-  const [outputFor, setOutputFor] = useState<TranslationRequest | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [slow, setSlow] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [maxChars, setMaxChars] = useState(DEFAULT_MAX_CHARS);
+  const [composing, setComposing] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [comparisonOpen, setComparisonOpen] = useState(false);
+  const [cleared, setCleared] = useState("");
   const [offline, setOffline] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [flip, setFlip] = useState(false);
   const [keys, setKeys] = useState<ApiKeys>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const abortRef = useRef<AbortController | null>(null);
-  const currentRequestRef = useRef<TranslationRequest | null>(null);
-  const cacheRef = useRef(new Map<string, string>());
+  const compareRef = useRef<HTMLButtonElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
-
-  // Object identity includes key changes without putting credentials in cache keys.
-  const request = useMemo<TranslationRequest>(() => ({
-    text: input, source, target, engine, keys,
-    cacheKey: JSON.stringify([input, source, target, engine, keys[OPENROUTER_MODEL_KEY] ?? ""]),
-  }), [input, source, target, engine, keys]);
-
-  // Completed results remain in this tab's memory only, within one credential scope.
-  useLayoutEffect(() => {
-    cacheRef.current.clear();
-  }, [keys]);
+  // Changing any key or model replaces the cache, without storing keys in it.
+  const cache = useMemo(() => new Map<string, string>(), [keys]);
 
   useEffect(() => {
     setKeys(loadKeys());
+    let ignore = false;
     Promise.all([fetchLanguages(), fetchEngines()])
       .then(([langs, eng]) => {
+        if (ignore) return;
         setLanguages(langs);
+        setMaxChars(eng.max_input_chars ?? DEFAULT_MAX_CHARS);
         setEngines(eng.engines);
         setEngine(eng.default ?? "");
         setOffline(false);
       })
-      .catch(() => setOffline(true));
+      .catch(() => { if (!ignore) setOffline(true); });
+    return () => { ignore = true; };
   }, []);
 
   // An API engine is usable if the server has a key OR the user stored one here.
@@ -117,94 +100,28 @@ export default function Translator() {
     [engines, keys]
   );
 
-  const runTranslate = useCallback(
-    async (next: TranslationRequest) => {
-      if (currentRequestRef.current !== next) return;
-      abortRef.current?.abort();
-      abortRef.current = null;
-      const { text, source: src, target: tgt, engine: eng, keys: k, cacheKey } = next;
-      setError(null);
-      setCopied(false);
-      setSlow(false);
-      setOutputFor(next);
-      if (!text.trim() || !eng) {
-        setOutput("");
-        setLoading(false);
-        return;
-      }
-
-      const cached = cacheRef.current.get(cacheKey);
-      if (cached !== undefined) {
-        cacheRef.current.delete(cacheKey);
-        cacheRef.current.set(cacheKey, cached);
-        setOutput(cached);
-        setLoading(false);
-        return;
-      }
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-      const isCurrent = () => !controller.signal.aborted &&
-        abortRef.current === controller && currentRequestRef.current === next;
-      setOutput("");
-      setLoading(true);
-      let partial = "";
-      try {
-        const res = await translateStream(text, src, tgt, eng, k, (delta) => {
-          if (!isCurrent()) return;
-          partial += delta;
-          setOutput(partial);
-        }, controller.signal);
-        if (!isCurrent()) return;
-        setOutput(res.translation);
-        cacheRef.current.set(cacheKey, res.translation);
-        if (cacheRef.current.size > CACHE_SIZE) {
-          cacheRef.current.delete(cacheRef.current.keys().next().value!);
-        }
-      } catch (e) {
-        if (isCurrent() && (e as Error).name !== "AbortError") {
-          setError((e as Error).message);
-          setOutput("");
-        }
-      } finally {
-        if (isCurrent()) {
-          abortRef.current = null;
-          setLoading(false);
-        }
-      }
-    },
-    []
+  const activeEngine = augmentedEngines.find((e) => e.id === engine);
+  const hasInput = !!input.trim();
+  const length = useMemo(() => Array.from(input).length, [input]);
+  const tooLong = length > maxChars;
+  const unsupported = !!activeEngine && !supportsPair(activeEngine, source, target);
+  const alternatives = augmentedEngines.filter((e) =>
+    e.kind === "local" && e.available && e.id !== engine && supportsPair(e, source, target)
   );
+  const request = useMemo<TranslationRequest | null>(() => {
+    if (!hasInput || !engine || composing || tooLong || unsupported) return null;
+    return { text: input, source, target, engine, keys };
+  }, [hasInput, input, source, target, engine, keys, composing, tooLong, unsupported]);
+  const job = useTranslation(request, cache, typing ? DEBOUNCE_MS : 0);
+  const loading = job.phase === "loading";
+  const complete = job.phase === "done";
+  const comparing = !!request && comparisonOpen && complete && alternatives.length > 0;
+  useLayoutEffect(() => setComparisonOpen(false), [request]);
 
-  useLayoutEffect(() => {
-    currentRequestRef.current = request;
-    setLoading(false);
-    setError(null);
-    setCopied(false);
-    // Invalidate the running request on every edit, before waiting for typing to stop.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (!request.text.trim() || !request.engine || cacheRef.current.has(request.cacheKey)) {
-      void runTranslate(request);
-    } else {
-      timer = setTimeout(() => void runTranslate(request), DEBOUNCE_MS);
-    }
-    return () => {
-      clearTimeout(timer);
-      currentRequestRef.current = null;
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, [request, runTranslate]);
-
-  // Only surface the "still working" note when a request takes a while.
-  useEffect(() => {
-    if (!loading) {
-      setSlow(false);
-      return;
-    }
-    const id = setTimeout(() => setSlow(true), SLOW_MS);
-    return () => clearTimeout(id);
-  }, [loading]);
+  function closeComparison() {
+    setComparisonOpen(false);
+    compareRef.current?.focus();
+  }
 
   // Grow the textarea with its content; CSS caps the height.
   const fit = useCallback(() => {
@@ -223,22 +140,19 @@ export default function Translator() {
     setFlip((f) => !f);
     setSource(target);
     setTarget(source);
-    setInput(output);
-    setOutput(input);
+    // A pending, stopped or failed stream must never overwrite the source.
+    if (complete) setInput(job.output);
+    setTyping(false);
+    setCleared("");
   }
 
   function applySample(s: (typeof SAMPLES)[number]) {
     setSource(s.lang);
     if (target === s.lang) setTarget(s.lang === "kor_Hang" ? "eng_Latn" : "kor_Hang");
+    setTyping(false);
+    setCleared("");
     setInput(s.text);
     taRef.current?.focus();
-  }
-
-  async function copyOutput() {
-    if (!output) return;
-    await navigator.clipboard.writeText(output);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
   }
 
   function handleSaveKeys(next: ApiKeys) {
@@ -247,80 +161,34 @@ export default function Translator() {
     setSettingsOpen(false);
   }
 
-  const activeEngine = augmentedEngines.find((e) => e.id === engine);
   const noEngine = !offline && engines.length > 0 && !engine;
   const hasKeys = KEY_FIELDS.some((k) => !!keys[k]);
-  // Between an edit and the debounced request, the shown translation belongs to
-  // older input: dim it rather than let it pass for the current result.
-  const hasInput = !!input.trim();
-  const stale = !!output && outputFor !== request;
   const provider = activeEngine ? SENT_TO[activeEngine.key_field] ?? "the provider" : "";
   const usesOwnKey = !!activeEngine?.key_field && !!keys[activeEngine.key_field];
 
-  let result: React.ReactNode;
-  if (noEngine) {
-    result = (
-      <div className="text-[15px] text-slate-600 dark:text-slate-400">
-        <p>No engine is ready on this server yet.</p>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="mt-2 font-medium text-accent-600 underline-offset-4 hover:underline dark:text-accent-400"
-        >
-          Add a cloud API key
-        </button>
-      </div>
-    );
-  } else if (error) {
-    result = (
-      <div className="text-[15px]">
-        <p className="flex items-start gap-2 text-red-600 dark:text-red-400">
-          <svg className="mt-0.5 h-[18px] w-[18px] shrink-0" {...iconProps}>
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 8v4.5M12 16h.01" />
-          </svg>
-          <span>{error}</span>
-        </p>
-        <button
-          type="button"
-          onClick={() => runTranslate(request)}
-          className="mt-2.5 font-medium text-accent-600 underline-offset-4 hover:underline dark:text-accent-400"
-        >
-          Try again
-        </button>
-      </div>
-    );
-  } else if (hasInput && loading && !output) {
-    result = (
-      <div>
-        <span className="sr-only">Translating</span>
-        <div className="space-y-3 pt-1.5" aria-hidden="true">
-          <div className="skeleton h-3.5 w-11/12 rounded-full" />
-          <div className="skeleton h-3.5 w-3/4 rounded-full" />
-          <div className="skeleton h-3.5 w-2/5 rounded-full" />
-        </div>
-        {slow && (
-          <p className="mt-5 text-sm text-slate-500 dark:text-slate-400">
-            {activeEngine?.kind === "local"
-              ? "Preparing the model. Translation will appear as it is generated."
-              : `Waiting for ${provider}…`}
-          </p>
-        )}
-      </div>
-    );
-  } else if (hasInput && output) {
-    result = (
-      <p
-        lang={toBcp47(target)}
-        dir="auto"
-        data-stale={stale}
-        className={`whitespace-pre-wrap transition-opacity duration-200 ${stale ? "opacity-45" : ""}`}
-      >
-        {output}
+  let notice: React.ReactNode;
+  if (tooLong) {
+    notice = (
+      <p id="input-limit" role="alert" className="text-red-700 dark:text-red-300">
+        Your text is intact. Remove {(length - maxChars).toLocaleString()} {length - maxChars === 1 ? "character" : "characters"} to translate.
       </p>
     );
-  } else {
-    result = <p className="text-slate-400 dark:text-slate-500">Translation</p>;
+  } else if (noEngine) {
+    notice = (
+      <>
+        <p>Choose an engine or add a cloud API key to translate.</p>
+        <button type="button" onClick={() => setSettingsOpen(true)} className={ghostBtn}>Add a cloud API key</button>
+      </>
+    );
+  } else if (unsupported) {
+    notice = (
+      <>
+        <p role="status">{activeEngine?.name} doesn’t support this language pair. Choose another engine.</p>
+        {alternatives.length > 0 && (
+          <button type="button" className={ghostBtn} onClick={() => setEngine(alternatives[0].id)}>Use {alternatives[0].name}</button>
+        )}
+      </>
+    );
   }
 
   return (
@@ -337,17 +205,17 @@ export default function Translator() {
         </div>
 
         {/* Toolbar: engine · where text goes · keys */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-900/[0.06] p-1.5 pr-2 dark:border-white/[0.06]">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-slate-900/[0.06] p-1.5 pr-2 dark:border-white/[0.06]">
           <EngineSelect
             engines={augmentedEngines}
             value={engine}
-            onChange={setEngine}
+            onChange={(id) => { setTyping(false); setEngine(id); }}
             onRequestKey={() => setSettingsOpen(true)}
             loading={engines.length === 0 && !offline}
           />
-          <div className="flex items-center gap-1">
+          <div className="ms-auto flex items-center gap-1">
             {activeEngine && (
-              <span className="mr-1 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <span className="mr-1 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
                 {activeEngine.kind === "local" ? (
                   <svg className="h-3.5 w-3.5" {...iconProps}>
                     <rect x="3" y="4" width="18" height="7" rx="2" />
@@ -371,7 +239,7 @@ export default function Translator() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Cloud API keys"
-              className="relative inline-flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-slate-600 transition hover:bg-slate-900/[0.05] hover:text-slate-900 active:scale-[0.97] sm:px-2.5 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-100"
+              className="relative inline-flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-slate-600 transition hover:bg-slate-900/[0.05] hover:text-slate-900 motion-safe:active:scale-[0.96] sm:px-2.5 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-100"
             >
               <svg className="h-[18px] w-[18px]" {...iconProps}>
                 <path d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z" />
@@ -385,30 +253,30 @@ export default function Translator() {
         </div>
 
         {/* Language bar — each picker sits over its own pane */}
-        <div className="relative grid grid-cols-[1fr_auto_1fr] items-center border-b border-slate-900/[0.06] md:grid-cols-2 dark:border-white/[0.06]">
-          <div className="px-1.5 py-1.5 md:px-3">
-            <LanguageSelect languages={languages} value={source} onChange={setSource} label="Translate from" />
+        <div className="relative grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center border-b border-slate-900/[0.06] md:grid-cols-2 dark:border-white/[0.06]">
+          <div className="min-w-0 px-1.5 py-1.5 md:px-3">
+            <LanguageSelect languages={languages} value={source} onChange={(code) => { setTyping(false); setSource(code); }} label="Translate from" />
           </div>
           <button
             type="button"
             onClick={swap}
             aria-label="Swap languages"
-            className="z-10 mx-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/[0.08] bg-white text-slate-500 shadow-[0_1px_2px_rgb(15_23_42/0.06)] transition hover:border-accent-300 hover:text-accent-600 active:scale-90 md:absolute md:left-1/2 md:top-1/2 md:-translate-x-1/2 md:-translate-y-1/2 dark:border-white/10 dark:bg-surface-dark dark:text-slate-400 dark:hover:border-accent-700 dark:hover:text-accent-300"
+            className="z-10 mx-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-900/[0.08] bg-white text-slate-500 shadow-[0_1px_2px_rgb(15_23_42/0.06)] transition hover:border-accent-300 hover:text-accent-600 motion-safe:active:scale-[0.96] md:absolute md:left-1/2 md:top-1/2 md:-translate-x-1/2 md:-translate-y-1/2 dark:border-white/10 dark:bg-surface-dark dark:text-slate-400 dark:hover:border-accent-700 dark:hover:text-accent-300"
           >
-            <svg className={`h-4 w-4 transition-transform duration-300 ${flip ? "rotate-180" : ""}`} {...iconProps}>
+            <svg className={`h-4 w-4 motion-safe:transition-transform duration-150 ${flip ? "rotate-180" : ""}`} {...iconProps}>
               <path d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
             </svg>
           </button>
-          <div className="justify-self-end px-1.5 py-1.5 md:justify-self-stretch md:border-l md:border-slate-900/[0.06] md:px-3 dark:md:border-white/[0.06]">
-            <LanguageSelect languages={languages} value={target} onChange={setTarget} label="Translate to" align="end" />
+          <div className="min-w-0 justify-self-end px-1.5 py-1.5 md:justify-self-stretch md:border-l md:border-slate-900/[0.06] md:px-3 dark:md:border-white/[0.06]">
+            <LanguageSelect languages={languages} value={target} onChange={(code) => { setTyping(false); setTarget(code); }} label="Translate to" align="end" />
           </div>
         </div>
 
         {/* Panes */}
-        <div className="grid overflow-hidden rounded-b-2xl md:grid-cols-2">
+        <div className={`grid overflow-hidden md:grid-cols-2 ${comparing ? "" : "rounded-b-2xl"}`}>
           {/* Input */}
           <div
-            className="flex min-h-[9.5rem] cursor-text flex-col md:min-h-[16rem]"
+            className="flex min-h-[9.5rem] min-w-0 cursor-text flex-col md:min-h-[16rem]"
             onClick={(e) => {
               if (e.target === e.currentTarget) taRef.current?.focus();
             }}
@@ -423,22 +291,38 @@ export default function Translator() {
               value={input}
               lang={toBcp47(source)}
               dir="auto"
-              onChange={(e) => setInput(e.target.value.slice(0, MAX_CHARS))}
+              aria-invalid={tooLong}
+              aria-describedby={tooLong ? "input-limit" : undefined}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onChange={(event) => {
+                setTyping((event.nativeEvent as InputEvent).inputType !== "insertFromPaste");
+                setCleared("");
+                setInput(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && request) {
+                  event.preventDefault();
+                  if (!loading && !complete) job.start();
+                }
+                if (event.key === "Escape" && loading) job.stop();
+              }}
               placeholder="Type or paste text to translate"
-              className="scroll-thin block max-h-[55vh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-4 text-[17px] leading-relaxed outline-none placeholder:text-slate-400 sm:px-5 md:text-lg dark:placeholder:text-slate-500"
+              className="scroll-thin block max-h-[55vh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-4 text-[17px] leading-relaxed focus-visible:-outline-offset-2 placeholder:text-slate-500 sm:px-5 md:text-lg dark:placeholder:text-slate-400"
             />
             {!input && (
               <div className="flex flex-wrap items-center gap-1.5 px-4 pb-1 pt-3 sm:px-5">
-                <span className="mr-0.5 text-xs text-slate-500 dark:text-slate-400">Try</span>
+                <span className="mr-0.5 text-xs text-slate-600 dark:text-slate-400">Try</span>
                 {SAMPLES.map((s) => (
                   <button
                     key={s.lang}
                     type="button"
                     onClick={() => applySample(s)}
-                    className="group inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-900/[0.08] px-2 py-1 text-[13px] text-slate-700 transition hover:border-accent-300 hover:bg-accent-50 hover:text-accent-800 active:scale-[0.97] dark:border-white/10 dark:text-slate-300 dark:hover:border-accent-800 dark:hover:bg-accent-950/50 dark:hover:text-accent-100"
+                    className="group inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-900/[0.08] px-2 py-1 text-[13px] text-slate-700 transition hover:border-accent-300 hover:bg-accent-50 hover:text-accent-800 motion-safe:active:scale-[0.96] dark:border-white/10 dark:text-slate-300 dark:hover:border-accent-800 dark:hover:bg-accent-950/50 dark:hover:text-accent-100"
                   >
-                    <span className="font-mono text-[10px] font-medium text-slate-400 group-hover:text-accent-500">{s.tag}</span>
-                    <span className="truncate" lang={toBcp47(s.lang)}>
+                    <span className="font-mono text-xs font-medium text-slate-600 group-hover:text-accent-700 dark:text-slate-400 dark:group-hover:text-accent-300">{s.tag}</span>
+                    <span className="text-start" lang={toBcp47(s.lang)}>
                       {s.text}
                     </span>
                   </button>
@@ -447,59 +331,62 @@ export default function Translator() {
             )}
             <div className="mt-auto flex h-12 items-center justify-between px-2 sm:px-3">
               {input ? (
-                <button type="button" onClick={() => { setInput(""); taRef.current?.focus(); }} className={ghostBtn}>
+                <button type="button" onClick={() => { setCleared(input); setInput(""); taRef.current?.focus(); }} className={ghostBtn}>
                   <svg className="h-3.5 w-3.5" {...iconProps}>
                     <path d="M6 18 18 6M6 6l12 12" />
                   </svg>
                   Clear
                 </button>
+              ) : cleared ? (
+                <button type="button" className={ghostBtn} onClick={() => {
+                  setTyping(false);
+                  setInput(cleared);
+                  setCleared("");
+                  taRef.current?.focus();
+                }}>Undo clear</button>
               ) : (
                 <span />
               )}
               <span
-                className={`px-2 text-xs tabular-nums ${input.length >= MAX_CHARS ? "text-red-500" : "text-slate-400 dark:text-slate-500"}`}
+                className={`px-2 text-xs tabular-nums ${tooLong ? "text-red-700 dark:text-red-300" : "text-slate-600 dark:text-slate-400"}`}
               >
-                {input.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}
+                {length.toLocaleString()} / {maxChars.toLocaleString()}
               </span>
             </div>
           </div>
 
           {/* Output */}
-          <div className="flex min-h-[9.5rem] flex-col border-t border-slate-900/[0.06] bg-slate-900/[0.02] md:min-h-[16rem] md:border-l md:border-t-0 dark:border-white/[0.06] dark:bg-white/[0.02]">
-            <div aria-live="polite" className="flex-1 px-4 pt-4 text-[17px] leading-relaxed sm:px-5 md:text-lg">
-              {result}
-            </div>
-            <div className="flex h-12 items-center justify-between px-2 sm:px-3">
-              <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-slate-500 dark:text-slate-400">
-                {activeEngine && hasInput && output && !error && !stale && (
-                  <>
-                    <EngineIcon id={activeEngine.id} size={12} />
-                    <span className="truncate">{activeEngine.name}</span>
-                    {loading && <span className="shrink-0" role="status">· Translating…</span>}
-                  </>
+          <div className="flex min-h-[9.5rem] min-w-0 flex-col border-t border-slate-900/[0.06] bg-slate-900/[0.02] md:min-h-[16rem] md:border-l md:border-t-0 dark:border-white/[0.06] dark:bg-white/[0.02]">
+            {notice ? (
+              <div className="px-4 py-4 text-[15px] text-slate-600 sm:px-5 dark:text-slate-400">{notice}</div>
+            ) : activeEngine && request ? (
+              <TranslationResult job={job} engine={activeEngine} text={input} lang={toBcp47(target)}>
+                {source !== target && alternatives.length > 0 && (
+                  <button
+                    type="button"
+                    ref={compareRef}
+                    className={ghostBtn}
+                    aria-expanded={comparing}
+                    aria-controls={comparing ? "comparison" : undefined}
+                    title={`Compare with ${alternatives[0].name} on this server`}
+                    onClick={() => setComparisonOpen(!comparing)}
+                  >
+                    <svg className="h-4 w-4" {...iconProps}>
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <path d="M12 4v16M6.5 9h2M6.5 12h2m7-3h2m-2 3h2" />
+                    </svg>
+                    {comparing ? "Hide" : "Compare"}
+                  </button>
                 )}
-              </span>
-              <button
-                type="button"
-                onClick={copyOutput}
-                disabled={!hasInput || !output || !!error || stale}
-                className={`${ghostBtn} disabled:pointer-events-none disabled:opacity-0`}
-              >
-                {copied ? (
-                  <svg className="h-3.5 w-3.5 text-accent-600 dark:text-accent-400" {...iconProps}>
-                    <path d="M4.5 12.75l6 6 9-13.5" />
-                  </svg>
-                ) : (
-                  <svg className="h-3.5 w-3.5" {...iconProps}>
-                    <rect x="8" y="8" width="12" height="12" rx="2" />
-                    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
-                  </svg>
-                )}
-                {copied ? "Copied" : "Copy"}
-              </button>
-            </div>
+              </TranslationResult>
+            ) : (
+              <p className="px-4 pt-4 text-[17px] leading-relaxed text-slate-600 sm:px-5 md:text-lg dark:text-slate-400">Translation</p>
+            )}
           </div>
         </div>
+        {comparing && (
+          <Comparison engines={alternatives} request={request} cache={cache} lang={toBcp47(target)} onClose={closeComparison} />
+        )}
       </section>
 
       {offline && (

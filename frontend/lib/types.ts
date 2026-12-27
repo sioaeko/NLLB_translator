@@ -12,6 +12,7 @@ export interface Engine {
   private: boolean;
   setup_hint: string;
   key_field: string; // which stored key unlocks it ("gemini"/"groq"); "" for local
+  supported_languages?: string[] | null;
 }
 
 export type ApiKeys = Record<string, string>; // { gemini?: string, groq?: string }

@@ -51,10 +51,12 @@ Pick the translation **engine per request**: **NLLB-200**, Tencent's **Hy-MT2**,
 ## ✨ Features
 
 - **Multiple engines, one UI** — switch engines mid-session; local and cloud side by side, grouped.
-- **200 languages** — the full FLORES-200 set, with a searchable picker and common languages pinned.
+- **200 languages** — search by English name, FLORES code, Korean, native name or browser language where supported.
+- **Compare translations** — after a translation finishes, select **Compare** for another version from a model on this server. Choose a different available local model in the comparison panel. This never starts a second cloud request.
+- **Check numbers** — if a digit group from the source occurs fewer times in the output, expand the note to review it. This is a browser-side hint. Numbers written as words or reformatted may be flagged, and matching digits do not guarantee accuracy.
 - **No third-party API for local engines** — all five local engines translate on the server; cloud engines are labelled with where the text goes.
-- **Built for typing** — debounced auto-translate, auto-growing panes, one-click example phrases, skeleton loading, swap, copy, dark mode.
-- **Progressive output** — LLM translations appear as tokens arrive; NLLB shows each completed line. Changing text or settings cancels the previous stream and keeps old responses from replacing the current result.
+- **Built for typing** — translation waits for IME composition to finish. Pasting and examples skip the typing delay. Use Ctrl/⌘ + Enter to translate immediately, Esc in the source box or **Stop** to interrupt, and **Undo clear** to restore the last cleared input. Text beyond the server limit stays editable without sending a truncated request.
+- **Progressive output** — LLM translations appear as tokens arrive. NLLB displays the first sentence, then translates the rest in small batches. Changing input or settings cancels the old stream. Interrupted output is labelled and cannot replace the source during a swap.
 - **Reuse completed translations** — bounded memory caches on the server for local models and in the browser tab for all engines.
 - **Keyboard and screen-reader friendly** — arrow keys / Enter / Esc in every picker, labelled controls, live-region output, correct `lang` / `dir` on text.
 - **Deploy free** — single-container HuggingFace Space, or split Vercel + backend. See [DEPLOY.md](DEPLOY.md).
@@ -167,7 +169,7 @@ export OLLAMA_QWEN3_MODEL=qwen3:1.7b
 | Method | Endpoint | Body / Params | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | — | Liveness + default engine |
-| `GET` | `/api/engines` | — | Engines with `available` flags + setup hints |
+| `GET` | `/api/engines` | — | Availability, setup hints, `supported_languages` when known and `max_input_chars` for this server |
 | `GET` | `/api/languages` | — | List of `{ code, name }` |
 | `POST` | `/api/translate` | `{ text, source, target, engine? }` | Translate; `engine` selects the engine |
 | `POST` | `/api/translate/stream` | same body and headers as `/api/translate` | NDJSON stream: `delta`, then `done` or `error` |
@@ -192,18 +194,22 @@ ending early is an error. The original JSON endpoint remains available.
 
 ### Response behavior on free CPU
 
-Streaming makes partial output visible before the full translation finishes;
-model loading, prompt processing, text length and concurrent visitors still affect
-the wait. NLLB retains beam size 4 and streams whole completed lines. Hy-MT2 keeps
-its existing sampling settings and streams generated text.
+NLLB keeps beam size 4. It sends the first completed sentence immediately and
+groups up to eight subsequent segments for CPU inference. Repeated sentences
+and unchanged portions of an edited paragraph can use the cache. Long sentences
+are split at clause or word boundaries where possible. If a decoder result lacks
+its end token, the server discards it and retries smaller pieces. Very long
+Hy-MT2 and Ollama inputs are also split to leave room for generated output.
+Splitting can change phrasing or context. Model loading, prompt processing,
+text length and concurrent visitors still affect response time.
 
 All local engines share one inference slot in each backend process, so they do
 not compete for the Space's two CPUs. The Space image pins `HYMT_THREADS` and
 `CT2_THREADS` to 2 as well as Ollama's translation threads. Other installations
 can leave the Hy-MT2/NLLB values at 0 to detect CPU affinity and container quotas.
 
-NLLB and Hy-MT2 each retain up to 2,048 completed lines; each Ollama engine retains
-up to 256 completed translations. These caches are in server memory and reset on
+NLLB and Hy-MT2 each retain up to 2,048 completed segments. Each Ollama engine retains
+up to 256 completed prompts and results. These caches are in server memory and reset on
 restart. The browser retains up to 32 successful results in the current tab's
 memory, clears them when key/model settings change, and loses them on reload.
 Incomplete or failed results are not added to these caches.
@@ -211,7 +217,7 @@ Incomplete or failed results are not added to these caches.
 The browser aborts superseded streams immediately. Server work observes
 cancellation while waiting for the local inference slot and between generated
 chunks. Hy-MT2 can finish its current decoding step first, and NLLB finishes its
-current line. Ollama/cloud HTTP reads can remain blocked until the next event or
+active batch. Ollama/cloud HTTP reads can remain blocked until the next event or
 read timeout; cancellation does not guarantee immediate upstream termination.
 
 ### Adding an engine

@@ -27,6 +27,7 @@ class ProviderInfo:
     private: bool  # True if text never leaves the machine
     setup_hint: str  # what to do when unavailable
     key_field: str  # which client key unlocks it ("gemini", "groq"…); "" for local
+    supported_languages: list[str] | None = None
 
 
 # Shared prompt for general-purpose LLM engines.
@@ -108,6 +109,7 @@ class TranslationProvider:
     private: bool = False
     setup_hint: str = ""
     key_field: str = ""
+    supported_languages: list[str] | None = None
 
     def is_available(self) -> bool:
         raise NotImplementedError
@@ -133,14 +135,15 @@ class TranslationProvider:
         if cancel is None or not cancel.is_set():
             yield result
 
-    def info(self) -> ProviderInfo:
+    def info(self, *, available: bool | None = None) -> ProviderInfo:
         return ProviderInfo(
             id=self.id,
             name=self.display_name(),
             kind=self.kind,
             description=self.description,
-            available=self.is_available(),
+            available=self.is_available() if available is None else available,
             private=self.private,
             setup_hint=self.setup_hint,
             key_field=self.key_field,
+            supported_languages=self.supported_languages,
         )

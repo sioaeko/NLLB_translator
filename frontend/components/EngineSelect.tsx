@@ -38,7 +38,7 @@ function IconChip({ id }: { id: string }) {
 function Chevron({ open }: { open: boolean }) {
   return (
     <svg
-      className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+      className={`h-4 w-4 shrink-0 text-slate-500 motion-safe:transition-transform duration-150 ${open ? "rotate-180" : ""}`}
       viewBox="0 0 20 20"
       fill="currentColor"
       aria-hidden="true"
@@ -164,7 +164,7 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
   let index = -1;
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative min-w-0 max-w-full">
       <button
         ref={triggerRef}
         id="engine-trigger"
@@ -179,7 +179,7 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
             openList();
           }
         }}
-        className="group flex h-11 items-center gap-2.5 rounded-xl pl-1.5 pr-2.5 text-left transition hover:bg-slate-900/[0.04] active:scale-[0.98] dark:hover:bg-white/[0.05]"
+        className="group flex min-h-11 max-w-full items-center gap-2.5 rounded-xl pl-1.5 pr-2.5 text-left transition hover:bg-slate-900/[0.04] motion-safe:active:scale-[0.96] dark:hover:bg-white/[0.05]"
       >
         {selected ? (
           <IconChip id={selected.id} />
@@ -187,8 +187,8 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
           <span className="h-8 w-8 rounded-[9px] bg-slate-900/[0.04] dark:bg-white/[0.06]" />
         )}
         <span className="flex min-w-0 flex-col leading-tight">
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">Engine</span>
-          <span className="max-w-[11rem] truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+          <span className="text-xs text-slate-600 dark:text-slate-400">Engine</span>
+          <span className="max-w-[13rem] [overflow-wrap:anywhere] text-sm font-medium text-slate-900 dark:text-slate-100">
             {selected ? selected.name : "Choose an engine"}
           </span>
         </span>
@@ -205,13 +205,13 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
             aria-label="Translation engine"
             aria-activedescendant={optId(active)}
             onKeyDown={onListKey}
-            className="scroll-thin max-h-[min(60vh,28rem)] overflow-y-auto outline-none"
+            className="scroll-thin max-h-[min(60vh,28rem)] overflow-y-auto focus-visible:-outline-offset-2"
           >
             {groups.map((g) => (
               <div key={g.key} role="group" aria-labelledby={`${uid}-${g.key}`} className="pb-1 last:pb-0">
                 <div id={`${uid}-${g.key}`} className="flex items-baseline gap-1.5 px-2.5 pb-1 pt-2 text-xs">
                   <span className="font-medium text-slate-700 dark:text-slate-300">{g.label}</span>
-                  <span className="text-slate-400 dark:text-slate-500">· {g.note}</span>
+                  <span className="text-slate-600 dark:text-slate-400">· {g.note}</span>
                 </div>
                 {g.items.map((e) => {
                   index += 1;
@@ -244,7 +244,7 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
                       </span>
                       <span className="min-w-0 flex-1">
                         <span
-                          className={`block truncate text-sm font-medium ${
+                          className={`block text-sm [overflow-wrap:anywhere] font-medium ${
                             notInstalled || needsKey
                               ? "text-slate-500 dark:text-slate-400"
                               : "text-slate-900 dark:text-slate-100"
@@ -252,7 +252,7 @@ export default function EngineSelect({ engines, value, onChange, onRequestKey, l
                         >
                           {e.name}
                         </span>
-                        <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{blurb}</span>
+                        <span className="block text-xs [overflow-wrap:anywhere] text-slate-500 dark:text-slate-400">{blurb}</span>
                       </span>
                       {isSelected && (
                         <svg className="h-4 w-4 shrink-0 text-accent-600 dark:text-accent-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">

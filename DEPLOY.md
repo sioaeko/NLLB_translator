@@ -75,7 +75,8 @@ frontend host.
   image when a Space wakes up; switching models may add loading time.
 - `HYMT_THREADS=2` and `CT2_THREADS=2` also limit Hy-MT2 and NLLB to the free
   Space's CPU allocation. Hy-MT2 uses that limit for both prompt processing and
-  generation; NLLB uses one worker with beam size 4. Outside this image, leaving
+  generation. NLLB uses one worker with beam size 4. The runtime image also
+  caches the NLLB tokenizer at build time for offline startup. Outside this image, leaving
   either variable at 0 detects CPU affinity and cgroup v1/v2 quotas.
 - All local engines share one inference slot within the backend process.
   Concurrent translations wait instead of running competing CPU inference jobs;
@@ -91,22 +92,28 @@ frontend host.
 ### Streaming, caching and cancellation
 
 The frontend calls `POST /api/translate/stream`, which returns newline-delimited
-JSON (`application/x-ndjson`). LLM engines stream generated text; NLLB emits each
-completed line. Partial output can appear before the full request finishes, but
+JSON (`application/x-ndjson`). LLM engines stream generated text. NLLB emits the
+first sentence and then returns ordered groups of up to eight segments.
+Partial output can appear before the full request finishes, but
 cold starts and prompt processing still take time. The original
 `POST /api/translate` JSON endpoint remains supported.
 
 Local result caches are bounded and live only in server memory: up to 2,048
-completed lines each for NLLB and Hy-MT2, and 256 completed translations per Ollama
+completed segments each for NLLB and Hy-MT2, and 256 completed prompts per Ollama
 engine. Restarting the backend clears them. The browser also retains up to 32
 successful results in the current tab's memory; reloads or key/model-setting
 changes clear that cache. Incomplete, failed and canceled generation results are
-not cached, while already completed lines from a longer request can be reused.
+not cached, while already completed segments from a longer request can be reused.
+
+The UI reads `max_input_chars` from `/api/engines` (default 5,000). Comparison
+is opt-in and uses only available models on this server. It shares the same
+CPU slot and result caches. Only the chosen cloud provider's key is sent to
+the backend. Server-side keys still apply to all visitors when configured.
 
 Changing input or settings aborts the old browser stream and prevents stale
 responses from appearing. Server cancellation is checked while waiting for the
 inference slot and between streamed chunks. Hy-MT2 may finish the current
-decoding step and NLLB finishes its active line before stopping. An Ollama/cloud
+decoding step and NLLB finishes its active batch before stopping. An Ollama/cloud
 HTTP read can remain blocked until its next event or read timeout (120 seconds
 for Ollama, 60 seconds for cloud translation calls). Closing the browser stream
 does not guarantee immediate upstream termination.

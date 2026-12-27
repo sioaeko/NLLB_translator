@@ -17,6 +17,7 @@ from threading import Event, Lock
 from inference_runtime import check_cancelled, cpu_thread_count, local_inference
 from languages import name_for
 from providers.base import TranslationProvider, clean_output, clean_stream
+from segments import prompt_segments
 
 MODEL_PATH = os.environ.get("HYMT_MODEL_PATH", "models/hy-mt2-1.8b/Hy-MT2-1.8B-Q4_K_M.gguf")
 N_CTX = int(os.environ.get("HYMT_CTX", "4096"))
@@ -82,6 +83,7 @@ class HyMTProvider(TranslationProvider):
     name = "Hy-MT2 (1.8B)"
     kind = "local"
     description = "Tencent · 38 languages · 2026"
+    supported_languages = sorted(LANGS)
     private = True
     setup_hint = "Run `python fetch_hymt.py` and install requirements-llm.txt"
 
@@ -111,9 +113,6 @@ class HyMTProvider(TranslationProvider):
                 n_threads_batch=threads,
                 verbose=False,
             )
-
-    def _translate_line(self, text: str, src: str, tgt: str) -> str:
-        return clean_output("".join(self._stream_translate_line(text, src, tgt)))
 
     def _cached_line(self, key: tuple[str, str, str]) -> str | None:
         with self._cache_lock:
@@ -197,13 +196,7 @@ class HyMTProvider(TranslationProvider):
                 )
 
     def translate(self, text, src, tgt, api_key=None, model=None) -> str:
-        self._validate(src, tgt)
-        self._ensure_loaded()
-        # Line by line: keeps each prompt short and lets unchanged lines hit the cache
-        # while the user is still typing.
-        return "\n".join(
-            self._translate_line(line, src, tgt) if line.strip() else "" for line in text.split("\n")
-        )
+        return "".join(self.stream_translate(text, src, tgt, api_key, model))
 
     def stream_translate(
         self, text, src, tgt, api_key=None, model=None, cancel: Event | None = None
@@ -216,4 +209,9 @@ class HyMTProvider(TranslationProvider):
             if index:
                 yield "\n"
             if line.strip():
-                yield from self._stream_translate_line(line, src, tgt, cancel)
+                for part in prompt_segments(line, N_CTX):
+                    check_cancelled(cancel)
+                    if part.isspace():
+                        yield part
+                    else:
+                        yield from self._stream_translate_line(part, src, tgt, cancel)

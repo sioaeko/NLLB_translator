@@ -225,9 +225,11 @@ def health() -> dict:
 
 @app.get("/api/engines")
 def engines() -> dict:
+    infos = providers.all_infos()
     return {
-        "engines": [vars(i) for i in providers.all_infos()],
-        "default": providers.default_id(),
+        "engines": [vars(i) for i in infos],
+        "default": next((i.id for i in infos if i.available), None),
+        "max_input_chars": MAX_INPUT_CHARS,
     }
 
 

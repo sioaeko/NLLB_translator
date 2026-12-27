@@ -12,8 +12,17 @@ export default function ThemeToggle() {
   function toggle() {
     const next = !dark;
     setDark(next);
-    document.documentElement.classList.toggle("dark", next);
-    localStorage.setItem("theme", next ? "dark" : "light");
+    const root = document.documentElement;
+    root.classList.add("switching-theme");
+    root.classList.toggle("dark", next);
+    // Commit both surfaces and text in one frame, including hovered controls.
+    void root.offsetHeight;
+    requestAnimationFrame(() => root.classList.remove("switching-theme"));
+    try {
+      localStorage.setItem("theme", next ? "dark" : "light");
+    } catch {
+      // A restricted iframe can still switch theme for this visit.
+    }
   }
 
   return (

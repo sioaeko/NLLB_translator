@@ -74,6 +74,17 @@ class OllamaTests(unittest.TestCase):
                     [installed.id],
                 )
 
+    def test_picker_uses_one_snapshot_for_all_ollama_engines(self):
+        tag = providers.get("ollama_qwen35").model
+        for payload, expected in [({"models": [{"name": tag}]}, ["ollama_qwen35"]), ({}, [])]:
+            with patch.object(ollama.httpx, "get", return_value=Mock(
+                status_code=200, json=lambda: payload,
+            )) as get:
+                infos = providers.all_infos()
+                self.assertEqual([p.id for p in infos if p.id.startswith("ollama") and p.available], expected)
+                self.assertIn("kor_Hang", next(p for p in infos if p.id == "hymt").supported_languages)
+                get.assert_called_once()
+
     def test_each_engine_routes_and_caches_independently_with_correct_prompt(self):
         expected_models = {
             "ollama": "translategemma:4b",

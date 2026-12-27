@@ -94,7 +94,7 @@ test("only missing streaming routes fall back to the legacy endpoint with the sa
         : Response.json(done);
     }).translateStream;
     const keys = { openrouter: "test-only-key", openrouter_model: "vendor/model" };
-    const result = await translate(...args.slice(0, 4), keys, () => {});
+    const result = await translate(...args.slice(0, 3), "openrouter", keys, () => {});
     assert.equal(result.translation, done.translation);
     assert.equal(calls.length, 2);
     assert.ok(calls[0].url.endsWith("/api/translate/stream"));
@@ -102,6 +102,24 @@ test("only missing streaming routes fall back to the legacy endpoint with the sa
     assert.equal(calls[1].options.headers["X-OpenRouter-Key"], keys.openrouter);
     assert.equal(calls[1].options.headers["X-OpenRouter-Model"], keys.openrouter_model);
     assert.equal(calls[1].options.body, calls[0].options.body);
+  }
+});
+
+test("both endpoints send only the selected service's headers", async () => {
+  const keys = { gemini: "g", groq: "q", openai: "o", openrouter: "r", openrouter_model: "model" };
+  for (const [engine, names] of Object.entries({
+    nllb: [], hymt: [], ollama: [], ollama_qwen35: [], ollama_qwen3: [], unknown: [],
+    groq_qwen: ["X-Groq-Key"], groq_gptoss: ["X-Groq-Key"],
+    gemini: ["X-Gemini-Key"], openai: ["X-OpenAI-Key"],
+    openrouter: ["X-OpenRouter-Key", "X-OpenRouter-Model"],
+  })) {
+    const client = api(async (url, { headers }) => {
+      assert.deepEqual(Object.keys(headers), ["Content-Type", ...names]);
+      return url.endsWith("/stream") ? streamed([record(done)]) : Response.json(done);
+    });
+    const input = [...args.slice(0, 3), engine, keys];
+    await client.translate(...input);
+    await client.translateStream(...input, () => {});
   }
 });
 

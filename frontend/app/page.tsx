@@ -35,8 +35,8 @@ export default function Home() {
             <span className="text-accent-600 dark:text-accent-400">every engine.</span>
           </h1>
           <p className="mt-2.5 max-w-[56ch] text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-            200 languages. Open models that run on this server, or cloud models
-            with your own key — switch engine per translation.
+            Translate across 200 languages. Compare open models on this server
+            or use a cloud engine with your own key.
           </p>
         </div>
 

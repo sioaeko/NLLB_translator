@@ -14,6 +14,7 @@ from threading import Event, Lock
 from inference_runtime import check_cancelled, cpu_thread_count, local_inference
 from languages import is_valid
 from providers.base import TranslationProvider
+from segments import bisect, nllb_segments
 
 MODEL_DIR = os.environ.get("CT2_MODEL_DIR", "models/nllb-200-distilled-600M-int8")
 HF_MODEL = os.environ.get("HF_MODEL", "facebook/nllb-200-distilled-600M")
@@ -21,6 +22,7 @@ DEVICE = os.environ.get("CT2_DEVICE", "cpu")
 COMPUTE_TYPE = os.environ.get("CT2_COMPUTE_TYPE", "int8")
 MAX_DECODING_LENGTH = int(os.environ.get("MAX_DECODING_LENGTH", "256"))
 N_THREADS = int(os.environ.get("CT2_THREADS", "0"))
+BATCH_SIZE = 8
 
 
 class NLLBProvider(TranslationProvider):
@@ -54,7 +56,10 @@ class NLLBProvider(TranslationProvider):
             # Load the tokenizer first and publish `_translator` LAST: it is the
             # guard the fast path checks, so a concurrent request must never see
             # the translator ready while the tokenizer is still None.
-            tokenizer = transformers.AutoTokenizer.from_pretrained(HF_MODEL)
+            try:
+                tokenizer = transformers.AutoTokenizer.from_pretrained(HF_MODEL, local_files_only=True)
+            except OSError:
+                tokenizer = transformers.AutoTokenizer.from_pretrained(HF_MODEL)
             translator = ctranslate2.Translator(
                 MODEL_DIR,
                 device=DEVICE,
@@ -72,39 +77,58 @@ class NLLBProvider(TranslationProvider):
             self._cache.move_to_end(key)
             return self._cache[key]
 
-    def _translate_line(
-        self, text: str, src: str, tgt: str, cancel: Event | None = None
-    ) -> str:
+    def _decode(self, texts: list[str], tgt: str, cancel: Event | None) -> list[str]:
+        """Decode under the inference lock. Never publish a capped hypothesis."""
         check_cancelled(cancel)
-        key = (text, src, tgt)
-        cached = self._cached_line(key)
-        if cached is not None:
-            return cached
+        tokenizer = self._tokenizer
+        sources = [tokenizer.convert_ids_to_tokens(tokenizer.encode(text)) for text in texts]
+        results = self._translator.translate_batch(
+            sources, target_prefix=[[tgt] for _ in sources], beam_size=4,
+            max_input_length=0, max_decoding_length=MAX_DECODING_LENGTH,
+            return_end_token=True,
+        )
+        check_cancelled(cancel)
+        output = []
+        for text, result in zip(texts, results, strict=True):
+            tokens = result.hypotheses[0][1:]  # drop target language
+            if not tokens or tokens[-1] != tokenizer.eos_token:
+                # A high expansion ratio can exhaust the output budget even
+                # for a short source. Discard the partial result and retry.
+                pieces = bisect(text)
+                translated = iter(self._decode([p for p in pieces if not p.isspace()], tgt, cancel))
+                output.append("".join(p if p.isspace() else next(translated) for p in pieces))
+                continue
+            value = tokenizer.decode(tokenizer.convert_tokens_to_ids(tokens[:-1]))
+            if not value.strip():
+                raise RuntimeError("NLLB returned no translation. Try another engine.")
+            output.append(value)
+        return output
+
+    def _batch(
+        self, texts: list[str], src: str, tgt: str, cancel: Event | None
+    ) -> dict[str, str]:
         # Serialize tokenizer use: the Rust fast tokenizer raises "Already
         # borrowed" under concurrent access, and setting src_lang mutates it.
         with local_inference(cancel), self._infer_lock:
-            cached = self._cached_line(key)
-            if cached is not None:
-                return cached
+            ready = {}
+            missing = []
+            for text in dict.fromkeys(texts):
+                cached = self._cached_line((text, src, tgt))
+                if cached is not None:
+                    ready[text] = cached
+                else:
+                    missing.append(text)
+            if not missing:
+                return ready
             self._tokenizer.src_lang = src
-            source = self._tokenizer.convert_ids_to_tokens(self._tokenizer.encode(text))
-            results = self._translator.translate_batch(
-                [source],
-                target_prefix=[[tgt]],
-                beam_size=4,
-                max_decoding_length=MAX_DECODING_LENGTH,
-            )
-            target_tokens = results[0].hypotheses[0][1:]  # drop target-lang token
-            translated = self._tokenizer.decode(
-                self._tokenizer.convert_tokens_to_ids(target_tokens)
-            )
+            translations = self._decode(missing, tgt, cancel)
             check_cancelled(cancel)
             with self._cache_lock:
-                self._cache[key] = translated
-                self._cache.move_to_end(key)
+                for text, translated in zip(missing, translations, strict=True):
+                    self._cache[(text, src, tgt)] = ready[text] = translated
                 while len(self._cache) > 2048:
                     self._cache.popitem(last=False)
-            return translated
+            return ready
 
     def translate(self, text, src, tgt, api_key=None, model=None) -> str:
         return "".join(self.stream_translate(text, src, tgt, api_key, model))
@@ -116,11 +140,27 @@ class NLLBProvider(TranslationProvider):
         if not is_valid(src) or not is_valid(tgt):
             raise ValueError("Unknown language code for NLLB.")
         self._ensure_loaded()
-        # Keep beam search quality and the shared per-line cache. Completed
-        # lines can appear immediately while subsequent lines are still decoded.
-        for index, line in enumerate(text.split("\n")):
+        # Show the first sentence promptly. Batch the rest in small groups
+        # to amortize beam search without monopolizing the shared CPU slot.
+        parts = list(nllb_segments(text, tgt))
+        first = True
+        ready = {}
+        for index, part in enumerate(parts):
             check_cancelled(cancel)
-            if index:
-                yield "\n"
-            if line.strip():
-                yield self._translate_line(line, src, tgt, cancel)
+            if part.isspace():
+                yield part
+                continue
+            value = ready.get(part) or self._cached_line((part, src, tgt))
+            if value is None:
+                batch = [part]
+                if not first:
+                    for following in parts[index + 1:]:
+                        if following.isspace():
+                            continue
+                        batch.append(following)
+                        if len(batch) == BATCH_SIZE:
+                            break
+                ready = self._batch(batch, src, tgt, cancel)
+                value = ready[part]
+            first = False
+            yield value

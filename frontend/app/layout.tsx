@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "NLLB Translator — one translator, every engine",
   description:
-    "Translate across 200 languages with open models (NLLB-200, MADLAD-400) or free cloud APIs (Gemini, Groq), switching engine per translation.",
+    "Translate across 200 languages, compare results from open models on this server, or use a cloud provider with your own API key.",
 };
 
 export const viewport: Viewport = {

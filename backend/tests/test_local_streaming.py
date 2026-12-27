@@ -189,9 +189,10 @@ class NLLBStreamingTests(unittest.TestCase):
         self.provider = nllb.NLLBProvider()
         self.provider._translator = Mock()
         self.provider._translator.translate_batch.return_value = [
-            SimpleNamespace(hypotheses=[["kor_Hang", "translated"]])
+            SimpleNamespace(hypotheses=[["kor_Hang", "translated", "</s>"]])
         ]
         self.provider._tokenizer = Mock()
+        self.provider._tokenizer.eos_token = "</s>"
         self.provider._tokenizer.decode.return_value = "Translated"
 
     def test_line_stream_preserves_blanks_and_caches_without_changing_beam(self):

@@ -11,19 +11,22 @@ export async function fetchLanguages(): Promise<Language[]> {
   return data.languages as Language[];
 }
 
-export async function fetchEngines(): Promise<{ engines: Engine[]; default: string | null }> {
+export async function fetchEngines(): Promise<{ engines: Engine[]; default: string | null; max_input_chars?: number }> {
   const res = await fetch(`${API_BASE}/api/engines`);
   if (!res.ok) throw new Error("Failed to load engines");
   return res.json();
 }
 
-function translationHeaders(keys: ApiKeys): Record<string, string> {
+function translationHeaders(engine: string, keys: ApiKeys): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (keys.gemini) headers["X-Gemini-Key"] = keys.gemini;
-  if (keys.groq) headers["X-Groq-Key"] = keys.groq;
-  if (keys.openai) headers["X-OpenAI-Key"] = keys.openai;
-  if (keys.openrouter) headers["X-OpenRouter-Key"] = keys.openrouter;
-  if (keys.openrouter_model) headers["X-OpenRouter-Model"] = keys.openrouter_model;
+  // A local translation must never carry credentials for a cloud engine.
+  if (engine === "gemini" && keys.gemini) headers["X-Gemini-Key"] = keys.gemini;
+  if ((engine === "groq_qwen" || engine === "groq_gptoss") && keys.groq) headers["X-Groq-Key"] = keys.groq;
+  if (engine === "openai" && keys.openai) headers["X-OpenAI-Key"] = keys.openai;
+  if (engine === "openrouter") {
+    if (keys.openrouter) headers["X-OpenRouter-Key"] = keys.openrouter;
+    if (keys.openrouter_model) headers["X-OpenRouter-Model"] = keys.openrouter_model;
+  }
   return headers;
 }
 
@@ -43,7 +46,7 @@ export async function translate(
 ): Promise<TranslateResponse> {
   const res = await fetch(`${API_BASE}/api/translate`, {
     method: "POST",
-    headers: translationHeaders(keys),
+    headers: translationHeaders(engine, keys),
     body: JSON.stringify({ text, source, target, engine }),
     signal,
   });
@@ -63,7 +66,7 @@ export async function translateStream(
 ): Promise<TranslateResponse> {
   const res = await fetch(`${API_BASE}/api/translate/stream`, {
     method: "POST",
-    headers: translationHeaders(keys),
+    headers: translationHeaders(engine, keys),
     body: JSON.stringify({ text, source, target, engine }),
     signal,
   });

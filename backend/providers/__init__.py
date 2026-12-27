@@ -34,11 +34,22 @@ _BY_ID = {p.id: p for p in _PROVIDERS}
 
 
 def all_infos() -> list[ProviderInfo]:
-    return [p.info() for p in _PROVIDERS]
+    # All bundled tags share one daemon. Use one snapshot per picker refresh,
+    # including when a development machine has no Ollama service running.
+    models = None
+    infos = []
+    for provider in _PROVIDERS:
+        if isinstance(provider, OllamaProvider):
+            if models is None:
+                models = provider.installed_models() or {}
+            infos.append(provider.info(available=provider.is_available(models)))
+        else:
+            infos.append(provider.info())
+    return infos
 
 
 def available_infos() -> list[ProviderInfo]:
-    return [p.info() for p in _PROVIDERS if p.is_available()]
+    return [info for info in all_infos() if info.available]
 
 
 def get(provider_id: str) -> TranslationProvider | None:

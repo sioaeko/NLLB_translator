@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Language } from "@/lib/types";
+import { languageMatches } from "@/lib/translation";
 
 // Pinned at the top when the search box is empty.
 const COMMON = ["eng_Latn", "kor_Hang", "jpn_Jpan", "zho_Hans", "spa_Latn", "fra_Latn", "deu_Latn"];
@@ -30,9 +31,7 @@ export default function LanguageSelect({ languages, value, onChange, label, alig
   const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (q) {
-      const hits = languages.filter(
-        (l) => l.name.toLowerCase().includes(q) || l.code.toLowerCase().includes(q)
-      );
+      const hits = languages.filter((l) => languageMatches(l, q));
       return hits.length ? [{ label: "", items: hits }] : [];
     }
     const common = COMMON.map((c) => languages.find((l) => l.code === c)).filter(Boolean) as Language[];
@@ -79,6 +78,7 @@ export default function LanguageSelect({ languages, value, onChange, label, alig
   }, [active, open]);
 
   function onKey(ev: React.KeyboardEvent) {
+    if (ev.nativeEvent.isComposing) return;
     const n = flat.length;
     switch (ev.key) {
       case "ArrowDown":
@@ -121,15 +121,15 @@ export default function LanguageSelect({ languages, value, onChange, label, alig
             setOpen(true);
           }
         }}
-        className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[15px] font-medium text-slate-800 transition hover:bg-slate-900/[0.04] active:scale-[0.98] dark:text-slate-100 dark:hover:bg-white/[0.05]"
+        className="flex min-h-9 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-start text-[15px] font-medium text-slate-800 transition-colors hover:bg-slate-900/[0.04] max-[360px]:gap-1 max-[360px]:px-1 max-[360px]:text-sm dark:text-slate-100 dark:hover:bg-white/[0.05]"
       >
         {selected ? (
-          selected.name
+          <span className="[overflow-wrap:anywhere]">{selected.name}</span>
         ) : (
           <span className="skeleton inline-block h-3 w-16 rounded-full" aria-hidden="true" />
         )}
         <svg
-          className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+          className={`h-4 w-4 shrink-0 text-slate-500 motion-safe:transition-transform ${open ? "rotate-180" : ""}`}
           viewBox="0 0 20 20"
           fill="currentColor"
           aria-hidden="true"
@@ -165,12 +165,12 @@ export default function LanguageSelect({ languages, value, onChange, label, alig
               value={query}
               onChange={(ev) => setQuery(ev.target.value)}
               onKeyDown={onKey}
-              placeholder="Search 200 languages"
-              className="h-10 w-full bg-transparent text-sm outline-none placeholder:text-slate-400"
+              placeholder="Search by name or code"
+              className="h-10 w-full bg-transparent text-base focus-visible:-outline-offset-2 placeholder:text-slate-500 sm:text-sm dark:placeholder:text-slate-400"
             />
           </div>
           {flat.length === 0 && (
-            <p className="px-4 py-3 text-sm text-slate-500">No language matches “{query}”.</p>
+            <p className="px-4 py-3 text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-400">No match for “{query}”. Try another name or code.</p>
           )}
           <ul id={listId} role="listbox" aria-label={label} className="scroll-thin max-h-72 overflow-y-auto p-1.5 empty:hidden">
             {sections.map((s) => (
@@ -198,8 +198,8 @@ export default function LanguageSelect({ languages, value, onChange, label, alig
                           i === active ? "bg-slate-900/[0.045] dark:bg-white/[0.06]" : ""
                         } ${isSel ? "font-medium text-accent-700 dark:text-accent-300" : "text-slate-700 dark:text-slate-200"}`}
                       >
-                        <span className="truncate">{l.name}</span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-400">{l.code}</span>
+                        <span className="me-1 [overflow-wrap:anywhere]">{l.name}</span>
+                        <span className="shrink-0 font-mono text-xs text-slate-600 dark:text-slate-400">{l.code}</span>
                       </li>
                     );
                   })}

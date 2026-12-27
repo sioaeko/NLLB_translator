@@ -93,6 +93,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libvul
       -exec patchelf --clear-execstack {} + \
  && apt-get purge -y patchelf && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 RUN python -c "from llama_cpp import Llama"
+# Keep the tokenizer available on a network-free first request after wake-up.
+# This small layer is independent of the heavyweight model conversion.
+RUN python -c "from transformers import AutoTokenizer; AutoTokenizer.from_pretrained('facebook/nllb-200-distilled-600M')"
 COPY backend/ ./
 COPY --from=model /m/models ./models
 COPY --from=frontend /fe/out ./static

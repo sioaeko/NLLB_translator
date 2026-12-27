@@ -92,11 +92,20 @@ html.dark .skeleton {
   background-size: 200% 100%;
 }
 
+.switching-theme *,
+.switching-theme *::before,
+.switching-theme *::after {
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton,
   .animate-loading,
   .animate-pop-in {
-    animation: none;
+    animation: none !important;
+  }
+  *, *::before, *::after {
+    transition: none !important;
   }
 }
 

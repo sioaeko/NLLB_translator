@@ -22,6 +22,7 @@ from ollama_models import OllamaModel, configured_models
 from inference_runtime import check_cancelled, local_inference
 from languages import bcp47, name_for
 from providers.base import SYSTEM_PROMPT, TranslationProvider, clean_output, clean_stream, translation_prompt
+from segments import prompt_segments
 
 HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 if "://" not in HOST:
@@ -86,15 +87,25 @@ class OllamaProvider(TranslationProvider):
         names = {"qwen3.5:2b-q4_K_M": "Qwen3.5 2B", "qwen3:1.7b": "Qwen3 1.7B"}
         return f"{names.get(self.model, self.model)} (Ollama)"
 
-    def is_available(self) -> bool:
+    @staticmethod
+    def installed_models() -> dict:
         try:
             resp = httpx.get(f"{HOST}/api/tags", timeout=0.4)
-            return resp.status_code == 200 and model_present(resp.json(), self.model)
+            return resp.json() if resp.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            return {}
+
+    def is_available(self, models: dict | None = None) -> bool:
+        try:
+            return model_present(self.installed_models() if models is None else models, self.model)
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
             return False
 
     def translate(self, text, src, tgt, api_key=None, model=None) -> str:
-        return self._translate(text, src, tgt)
+        return "".join(
+            part if part.isspace() else self._translate(part, src, tgt)
+            for part in prompt_segments(text, CONTEXT_LENGTH)
+        )
 
     def _payload(self, text, src, tgt, *, stream):
         options = {"temperature": 0.2, "num_ctx": CONTEXT_LENGTH}
@@ -132,6 +143,14 @@ class OllamaProvider(TranslationProvider):
             return result
 
     def stream_translate(self, text, src, tgt, api_key=None, model=None, *, cancel: Event | None = None):
+        for part in prompt_segments(text, CONTEXT_LENGTH):
+            check_cancelled(cancel)
+            if part.isspace():
+                yield part
+            else:
+                yield from self._stream_part(part, src, tgt, cancel)
+
+    def _stream_part(self, text, src, tgt, cancel):
         key = (text, src, tgt)
         check_cancelled(cancel)
         cached = self._cached(key)
